@@ -1,8 +1,29 @@
 const step = (time, actor, title, detail, state, tone = 'blue') =>
   ({ time, actor, title, detail, state, tone })
 
-const paymentStart = step('01', 'Navegador', 'Pedido creado',
-  'El backend vincula PED-1042 con su referencia de pago. El cliente ve el pedido pendiente por USD 78.50.', 'Pedido pendiente')
+export const paymentCheckoutSteps = [
+  step('01', 'Navegador', 'Selección en la tienda', 'El cliente agrega los audífonos al carrito y revisa el subtotal.', 'Carrito de compra'),
+  step('02', 'Backend', 'Pedido creado', 'Al continuar al pago, el backend comprueba el precio y crea PED-1042 como pendiente. El navegador recibe el identificador y la URL de Checkout cuando la sesión está lista.', 'Pedido pendiente'),
+  step('03', 'Stripe', 'Sesión de Checkout creada', 'El backend pide una sesión de pago a Stripe y la vincula con PED-1042. Stripe devuelve el ID y la URL de la sesión.', 'Sesión de pago lista'),
+  step('04', 'Navegador', 'El cliente abre Stripe Checkout', 'El navegador abre la página de pago alojada por Stripe. El cliente revisa el total y confirma allí el pago de prueba. Stripe devuelve al navegador a la tienda por separado del webhook.', 'Checkout en el navegador'),
+]
+
+const firstOrderStatusStep = step('05', 'Navegador', 'Primera consulta al volver a la tienda',
+  'Al regresar de Stripe Checkout, el navegador consulta PED-1042. En esta simulación, todavía se está esperando el webhook y el backend devuelve pendiente.', 'Pendiente de confirmación', 'amber')
+
+const successfulPaymentSteps = [
+  ...paymentCheckoutSteps,
+  firstOrderStatusStep,
+  step('06', 'Backend', 'Firma y antigüedad verificadas', 'El SDK valida el aviso con el cuerpo original, la cabecera y el secreto del endpoint.', 'Aviso autenticado'),
+  step('07', 'Stripe', 'Pago exitoso y conciliado', 'El backend confirma el pago vinculado a PED-1042, su estado exitoso y la coincidencia del importe y la moneda.', 'USD 78.50 conciliados', 'green'),
+  step('08', 'Backend', 'El pedido queda pagado', 'El backend autoriza el despacho ENV-1042 y lo vincula con el aviso, el pago en Stripe y el pedido PED-1042.', '1 despacho autorizado', 'green'),
+]
+
+const orderStatusStep = (time, paid) => step(time, 'Navegador', 'La tienda consulta el pedido',
+  paid
+    ? 'Después de procesar el webhook, el navegador vuelve a consultar PED-1042. El backend devuelve pagado y la tienda muestra la confirmación.'
+    : 'El navegador vuelve a consultar PED-1042. Como el backend rechazó el aviso, devuelve pendiente y la tienda mantiene ese estado.',
+  paid ? 'Pago confirmado en la tienda' : 'Pedido pendiente en la tienda', paid ? 'green' : 'amber')
 
 export const cases = [
   {
@@ -24,7 +45,7 @@ export const cases = [
   },
   {
     id: 'pagos', title: 'Webhooks de pago', card: 'Validación del pedido PED-1042', reference: 'OWASP A08 · Integridad de datos',
-    summary: 'Cambia el aviso de pago y observa qué exige el backend antes de autorizar el despacho de los audífonos.',
+    summary: 'Simula un cobro en la pasarela y comprueba cómo su webhook actualiza el pedido de los audífonos.',
     evidence: [
       ['Pedido', 'PED-1042 · USD 78.50 esperados'],
       ['Firma', 'Cuerpo original, cabecera y antigüedad'],
@@ -32,28 +53,33 @@ export const cases = [
     ],
     variants: [
       {
-        label: 'Firma inválida', steps: [
-          paymentStart,
-          step('02', 'Backend', 'Aviso recibido', 'El aviso declara USD 78.50. El backend conserva el cuerpo original y lee la cabecera Stripe-Signature.', 'Firma por verificar'),
-          step('03', 'Backend', 'La verificación de firma falla', 'El SDK comprueba la firma HMAC-SHA256 y la antigüedad del aviso. El resultado de firma de este escenario es inválido.', 'Aviso rechazado', 'red'),
-          step('04', 'Backend', 'El pedido sigue pendiente', 'El backend registra el rechazo para contrastarlo con las entregas registradas en Stripe. Quedan cero despachos.', '0 despachos', 'red'),
+        label: 'Pago válido', amount: 7850, signatureValid: true, steps: [...successfulPaymentSteps, orderStatusStep('09', true)],
+      },
+      {
+        label: 'Firma inválida', amount: 7850, signatureValid: false, steps: [
+          ...paymentCheckoutSteps,
+          firstOrderStatusStep,
+          step('06', 'Backend', 'Aviso recibido', 'El aviso declara USD 78.50. El backend conserva el cuerpo original y lee la cabecera Stripe-Signature.', 'Firma por verificar'),
+          step('07', 'Backend', 'La verificación de firma falla', 'El SDK comprueba la firma HMAC-SHA256 y la antigüedad del aviso. El resultado de firma de este escenario es inválido.', 'Aviso rechazado', 'red'),
+          step('08', 'Backend', 'El pedido sigue pendiente', 'El backend registra el rechazo para contrastarlo con las entregas registradas en Stripe. Quedan cero despachos.', '0 despachos', 'red'),
+          orderStatusStep('09', false),
         ],
       },
       {
-        label: 'Pago de USD 70.50', steps: [
-          paymentStart,
-          step('02', 'Backend', 'Firma y antigüedad verificadas', 'El SDK valida el aviso con el cuerpo original, la cabecera y el secreto del endpoint.', 'Aviso autenticado'),
-          step('03', 'Stripe', 'El cobro vinculado es menor', 'El cobro de USD 70.50 presenta una diferencia de USD 8.00 respecto a los USD 78.50 del pedido.', 'Diferencia de USD 8.00', 'amber'),
-          step('04', 'Backend', 'El despacho queda retenido', 'El comercio registra la discrepancia para revisión y conserva el pedido pendiente de conciliar. Quedan cero despachos.', '0 despachos', 'amber'),
+        label: 'Cuerpo alterado', amount: 7850, signatureValid: false, bodyAltered: true, originalAmount: 7050, steps: [
+          ...paymentCheckoutSteps,
+          firstOrderStatusStep,
+          step('06', 'Backend', 'Aviso recibido', 'El cuerpo recibido muestra USD 78.50 donde el cuerpo original indicaba USD 70.50.', 'Firma por verificar'),
+          step('07', 'Backend', 'La firma ya no coincide', 'El resultado simulado de la verificación indica que la firma no corresponde al cuerpo recibido.', 'Aviso rechazado', 'red'),
+          step('08', 'Backend', 'El pedido sigue pendiente', 'El servidor detiene el procesamiento antes de consultar el cobro. Quedan cero despachos.', '0 despachos', 'red'),
+          orderStatusStep('09', false),
         ],
       },
       {
-        label: 'Pago de USD 78.50 y reintento', steps: [
-          paymentStart,
-          step('02', 'Backend', 'Firma y antigüedad verificadas', 'El SDK valida el aviso con el cuerpo original, la cabecera y el secreto del endpoint.', 'Aviso autenticado'),
-          step('03', 'Stripe', 'Pago exitoso y conciliado', 'El backend confirma el pago vinculado a PED-1042, su estado exitoso y la coincidencia del importe y la moneda.', 'USD 78.50 conciliados', 'green'),
-          step('04', 'Backend', 'El pedido queda pagado', 'El backend autoriza el despacho y vincula los identificadores del aviso, pago, pedido y orden de envío.', '1 despacho autorizado', 'green'),
-          step('05', 'Backend', 'El mismo aviso llega otra vez', 'El backend reconoce el evento y la orden existente. Registra la entrega repetida y conserva el único despacho.', '1 despacho tras el reintento', 'green'),
+        label: 'Pago válido con reintento', amount: 7850, signatureValid: true, retry: true, steps: [
+          ...successfulPaymentSteps,
+          step('09', 'Backend', 'El mismo aviso llega otra vez', 'El backend reconoce el evento y la orden existente. Registra la entrega repetida y conserva el único despacho.', '1 despacho tras el reintento', 'green'),
+          orderStatusStep('10', true),
         ],
       },
     ],
